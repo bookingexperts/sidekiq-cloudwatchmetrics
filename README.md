@@ -87,6 +87,8 @@ end
 Sidekiq::CloudWatchMetrics.enable!
 ```
 
+Queue metrics are published for every queue that has had jobs pushed to it, and for every queue a running Sidekiq process listens on. So a queue that a worker listens on still reports a size and latency of 0 before any job is pushed to it or after it is cleared, and scale-in alarms get the datapoints they need.
+
 ##### For Process Monitoring
 Focus on process health and utilization metrics:
 
