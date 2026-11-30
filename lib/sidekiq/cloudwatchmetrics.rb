@@ -169,6 +169,7 @@ module Sidekiq::CloudWatchMetrics
       now = Time.now
       stats = Sidekiq::Stats.new
       processes = Sidekiq::ProcessSet.new.to_enum(:each).to_a
+      queue_size_by_queue_name = determine_queue_size_by_queue_name(stats, processes)
 
       metrics = []
 
@@ -337,8 +338,6 @@ module Sidekiq::CloudWatchMetrics
 
       # Queue metrics - both queue_size and queue_latency control these
       if @metrics_config.metric_enabled?(:queue_size) || @metrics_config.metric_enabled?(:queue_latency)
-        queue_size_by_queue_name = determine_queue_size_by_queue_name(stats, processes)
-
         queue_size_by_queue_name.each do |queue_name, queue_size|
           if @metrics_config.metric_enabled?(:queue_size)
             metrics << {
@@ -365,7 +364,7 @@ module Sidekiq::CloudWatchMetrics
       end
 
       @metrics_config.custom_metrics.each do |block|
-        custom_metrics = block.call(now, stats, processes, queues)
+        custom_metrics = block.call(now, stats, processes, queue_size_by_queue_name)
 
         metrics.concat(custom_metrics)
       end
