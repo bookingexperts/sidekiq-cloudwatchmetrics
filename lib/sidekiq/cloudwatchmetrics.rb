@@ -162,7 +162,6 @@ module Sidekiq::CloudWatchMetrics
       now = Time.now
       stats = Sidekiq::Stats.new
       processes = Sidekiq::ProcessSet.new.to_enum(:each).to_a
-      queues = stats.queues
 
       metrics = []
 
@@ -331,7 +330,9 @@ module Sidekiq::CloudWatchMetrics
 
       # Queue metrics - both queue_size and queue_latency control these
       if @metrics_config.metric_enabled?(:queue_size) || @metrics_config.metric_enabled?(:queue_latency)
-        queues.each do |(queue_name, queue_size)|
+        queue_size_by_queue_name = determine_queue_size_by_queue_name(stats, processes)
+
+        queue_size_by_queue_name.each do |queue_name, queue_size|
           if @metrics_config.metric_enabled?(:queue_size)
             metrics << {
               metric_name: "QueueSize",
@@ -372,6 +373,33 @@ module Sidekiq::CloudWatchMetrics
           metric_data: some_metrics,
         )
       end
+    end
+
+    # Sidekiq only adds a queue to the "queues" set when a job is pushed, and
+    # removes it when the queue is cleared. Also report the queues that live
+    # processes listen on, so that they get datapoints (even if empty) for
+    # autoscaling to act on.
+    private def determine_queue_size_by_queue_name(stats, processes)
+      queue_size_by_queue_name = stats.queues.dup
+
+      all_queue_names =
+        processes.flat_map do |process|
+          determine_queue_names_for_process(process)
+        end.uniq
+
+      all_queue_names.each do |queue_name|
+        queue_size_by_queue_name[queue_name] ||= Sidekiq::Queue.new(queue_name).size
+      end
+
+      queue_size_by_queue_name
+    end
+
+    # Sidekiq::Process#queues was added in Sidekiq 6.5, and reads per-capsule
+    # queues starting from Sidekiq 8.0.8.
+    private def determine_queue_names_for_process(process)
+      result = process.respond_to?(:queues) ? process.queues : process["queues"]
+
+      Array(result)
     end
 
     # Returns the total number of workers across all processes

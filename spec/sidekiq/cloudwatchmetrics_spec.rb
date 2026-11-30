@@ -205,7 +205,7 @@ RSpec.describe Sidekiq::CloudWatchMetrics do
           scheduled_size: 1,
           retry_size: 2,
           dead_size: 3,
-          queues: queues.transform_values(&:size),
+          queues: queues.slice(*queue_names_in_set).transform_values(&:size),
           workers_size: 10,
           processes_size: 5,
           default_queue_latency: 1.23,
@@ -223,6 +223,8 @@ RSpec.describe Sidekiq::CloudWatchMetrics do
           "bar" => double(size: 2, latency: 1.23),
         }
       end
+      # The queues in Sidekiq's "queues" set, which Sidekiq::Stats#queues reads
+      let(:queue_names_in_set) { queues.keys }
 
       before do
         allow(Sidekiq::Stats).to receive(:new).and_return(stats)
@@ -634,6 +636,99 @@ RSpec.describe Sidekiq::CloudWatchMetrics do
               ),
             )
           end
+        end
+      end
+
+      context "with processes listening on queues" do
+        let(:queue_config) do
+          config = Sidekiq::CloudWatchMetrics::MetricsConfig.new
+          config.enable_metrics(:queue_size, :queue_latency)
+          config
+        end
+
+        subject(:publisher) { Sidekiq::CloudWatchMetrics::Publisher.new(client: client, metrics_config: queue_config) }
+
+        # "idle" never had a job pushed, so it's not in the "queues" set.
+        # "bar" is in the set, but no process listens on it.
+        let(:processes) do
+          [
+            Sidekiq::Process.new("busy" => 0, "concurrency" => 5, "hostname" => "foo", "queues" => ["foo", "idle"]),
+            Sidekiq::Process.new("busy" => 0, "concurrency" => 5, "hostname" => "bar", "queues" => ["foo"]),
+          ]
+        end
+        let(:idle_queue) { double(size: 0, latency: 0.0) }
+        let(:queues) do
+          {
+            "foo" => double(size: 1, latency: 1.23),
+            "bar" => double(size: 2, latency: 1.23),
+            "idle" => idle_queue,
+          }
+        end
+        let(:queue_names_in_set) { ["foo", "bar"] }
+
+        it "publishes every queue in the set or listened on, once each" do
+          Timecop.freeze(now = Time.now) do
+            publisher.publish
+
+            expect(client).to have_received(:put_metric_data).with(
+              namespace: "Sidekiq",
+              metric_data: contain_exactly(
+                {
+                  metric_name: "QueueSize",
+                  dimensions: [{name: "QueueName", value: "foo"}],
+                  timestamp: now,
+                  value: 1,
+                  unit: "Count",
+                },
+                {
+                  metric_name: "QueueLatency",
+                  dimensions: [{name: "QueueName", value: "foo"}],
+                  timestamp: now,
+                  value: 1.23,
+                  unit: "Seconds",
+                },
+                {
+                  metric_name: "QueueSize",
+                  dimensions: [{name: "QueueName", value: "bar"}],
+                  timestamp: now,
+                  value: 2,
+                  unit: "Count",
+                },
+                {
+                  metric_name: "QueueLatency",
+                  dimensions: [{name: "QueueName", value: "bar"}],
+                  timestamp: now,
+                  value: 1.23,
+                  unit: "Seconds",
+                },
+                {
+                  metric_name: "QueueSize",
+                  dimensions: [{name: "QueueName", value: "idle"}],
+                  timestamp: now,
+                  value: 0,
+                  unit: "Count",
+                },
+                {
+                  metric_name: "QueueLatency",
+                  dimensions: [{name: "QueueName", value: "idle"}],
+                  timestamp: now,
+                  value: 0.0,
+                  unit: "Seconds",
+                },
+              ),
+            )
+          end
+        end
+
+        it "uses the real size of a listened queue that is missing from the set" do
+          allow(idle_queue).to receive(:size).and_return(3)
+
+          publisher.publish
+
+          expect(client).to have_received(:put_metric_data).with(
+            namespace: "Sidekiq",
+            metric_data: include(hash_including(metric_name: "QueueSize", dimensions: [{name: "QueueName", value: "idle"}], value: 3)),
+          )
         end
       end
 
